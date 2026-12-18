@@ -1,4 +1,4 @@
-package com.example.mybudget.ui.theme
+package com.yeolife.mybudget.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +34,9 @@ private val LightColors = lightColorScheme(
     surfaceContainerHigh = Card,
     surfaceContainerHighest = Line,
     outline = Color(0xFFB0B8C1),
+    inverseSurface = Ink,
+    inverseOnSurface = Color.White,
+    inversePrimary = BlueD,
     outlineVariant = Line,
 )
 
@@ -64,6 +67,9 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHigh = CardD,
     surfaceContainerHighest = LineD,
     outline = Color(0xFF4A5059),
+    inverseSurface = LineD,
+    inverseOnSurface = InkD,
+    inversePrimary = BlueD,
     outlineVariant = LineD,
 )
 

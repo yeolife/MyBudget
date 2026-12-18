@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 위젯 체크 버튼: 빈 동그라미 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp"
+    android:height="26dp"
+    android:viewportWidth="26"
+    android:viewportHeight="26">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFB0B8C1"
+        android:strokeWidth="2"
+        android:pathData="M13,3a10,10 0,1 1,0 20a10,10 0,1 1,0 -20z" />
+</vector>

@@ -1,4 +1,4 @@
-package com.example.mybudget.ui
+package com.yeolife.mybudget.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +23,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,11 +48,32 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.mybudget.data.Label
-import com.example.mybudget.data.LabelPalette
+import com.yeolife.mybudget.data.Label
+import com.yeolife.mybudget.data.LabelPalette
 import androidx.compose.runtime.LaunchedEffect
 
 fun won(v: Long): String = "%,d원".format(v)
+
+/** 나가는 돈 기준 금액. 음수(들어오는 돈)는 +로 보여준다. */
+fun cost(v: Long): String = if (v < 0) "+" + won(-v) else won(v)
+
+/** 나가는 돈 / 들어오는 돈 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun DirectionToggle(incoming: Boolean, onChange: (Boolean) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        SegmentedButton(
+            selected = !incoming,
+            onClick = { onChange(false) },
+            shape = SegmentedButtonDefaults.itemShape(0, 2),
+        ) { Text("나가는 돈") }
+        SegmentedButton(
+            selected = incoming,
+            onClick = { onChange(true) },
+            shape = SegmentedButtonDefaults.itemShape(1, 2),
+        ) { Text("들어오는 돈") }
+    }
+}
 
 /** 숫자 입력에 천 단위 콤마 표시 */
 private object ThousandsTransformation : VisualTransformation {
@@ -99,18 +123,41 @@ fun MoneyField(
 
 /** 금액 하나를 입력받는 다이얼로그 */
 @Composable
-fun MoneyDialog(title: String, initial: Long, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
-    var text by remember { mutableStateOf(if (initial == 0L) "" else initial.toString()) }
+fun MoneyDialog(
+    title: String,
+    initial: Long,
+    onDismiss: () -> Unit,
+    hint: String? = null,
+    confirmText: String = "확인",
+    signed: Boolean = false, // 들어오는 돈(음수)도 고를 수 있게
+    onConfirm: (Long) -> Unit,
+) {
+    var text by remember { mutableStateOf(if (initial == 0L) "" else kotlin.math.abs(initial).toString()) }
+    var incoming by remember { mutableStateOf(initial < 0) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            MoneyField(text, { text = it }, "금액", Modifier.fillMaxWidth().focusRequester(focus))
+            androidx.compose.foundation.layout.Column {
+                if (signed) {
+                    DirectionToggle(incoming) { incoming = it }
+                    Spacer(Modifier.height(12.dp))
+                }
+                MoneyField(text, { text = it }, "금액", Modifier.fillMaxWidth().focusRequester(focus))
+                if (hint != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text.toLongOrNull() ?: 0) }) { Text("확인") }
+            TextButton(onClick = { onConfirm((text.toLongOrNull() ?: 0) * if (signed && incoming) -1 else 1) }) { Text(confirmText) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
     )
@@ -118,10 +165,16 @@ fun MoneyDialog(title: String, initial: Long, onDismiss: () -> Unit, onConfirm: 
 
 /** 1~31일 중 하나 고르기 */
 @Composable
-fun DayPickerDialog(selected: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+fun DayPickerDialog(
+    selected: Int,
+    onDismiss: () -> Unit,
+    title: String = "매월 정산일",
+    lastDay: Int = 31,
+    onPick: (Int) -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("매월 정산일") },
+        title = { Text(title) },
         text = {
             androidx.compose.foundation.layout.Column {
                 LazyVerticalGrid(
@@ -129,7 +182,7 @@ fun DayPickerDialog(selected: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit)
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items((1..31).toList()) { d ->
+                    items((1..lastDay).toList()) { d ->
                         val sel = d == selected
                         Box(
                             contentAlignment = Alignment.Center,

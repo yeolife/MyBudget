@@ -1,4 +1,4 @@
-package com.example.mybudget.ui.theme
+package com.yeolife.mybudget.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
@@ -12,6 +12,8 @@ val OnAmberContainer = Color(0xFF5A3A00)
 val Red = Color(0xFFE5484D)
 val RedContainer = Color(0xFFFFE9EA)
 val OnRedContainer = Color(0xFF8C1D22)
+val Orange = Color(0xFFC2570C)
+val Violet = Color(0xFF7C4DE0)
 val Ink = Color(0xFF191F28)
 val InkSub = Color(0xFF6B7684)
 val Bg = Color(0xFFF2F4F6)
@@ -29,6 +31,7 @@ val OnAmberContainerD = Color(0xFFFFE6BD)
 val RedD = Color(0xFFFF8A8E)
 val RedContainerD = Color(0xFF5C1A1E)
 val OnRedContainerD = Color(0xFFFFDADB)
+val VioletD = Color(0xFFB9A0FF)
 val InkD = Color(0xFFE9ECF1)
 val InkSubD = Color(0xFF9AA4B2)
 val BgD = Color(0xFF101215)

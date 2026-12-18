@@ -1,5 +1,11 @@
-package com.example.mybudget.ui
+package com.yeolife.mybudget.ui
 
+import com.yeolife.mybudget.ui.theme.VioletD
+import com.yeolife.mybudget.ui.theme.AmberD
+import com.yeolife.mybudget.ui.theme.Orange
+import com.yeolife.mybudget.ui.theme.Violet
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.draw.alpha
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -64,14 +70,22 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,22 +102,29 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.mybudget.BudgetViewModel
-import com.example.mybudget.data.AppData
-import com.example.mybudget.data.Item
-import com.example.mybudget.data.Label
-import com.example.mybudget.data.LabelPalette
-import com.example.mybudget.data.MonthItem
-import com.example.mybudget.data.MonthRecord
-import com.example.mybudget.data.YearMonth
-import com.example.mybudget.ui.theme.Money
+import com.yeolife.mybudget.BudgetViewModel
+import com.yeolife.mybudget.data.AppData
+import com.yeolife.mybudget.data.DEFAULT_REST_NAME
+import com.yeolife.mybudget.data.Day
+import com.yeolife.mybudget.data.Item
+import com.yeolife.mybudget.data.MAX_START_DAY
+import com.yeolife.mybudget.data.currentPeriod
+import com.yeolife.mybudget.data.dateIn
+import com.yeolife.mybudget.data.periodEnd
+import com.yeolife.mybudget.data.periodStart
+import com.yeolife.mybudget.data.Label
+import com.yeolife.mybudget.data.LabelPalette
+import com.yeolife.mybudget.data.MonthItem
+import com.yeolife.mybudget.data.MonthSummary
+import com.yeolife.mybudget.data.YearMonth
+import com.yeolife.mybudget.ui.theme.Money
 import kotlinx.coroutines.launch
-import java.util.Calendar
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 /** 넓은 화면(태블릿, 가로 모드)에서 두 칸 배치로 바꾸는 기준 */
 private val WideBreakpoint = 720.dp
@@ -119,17 +140,45 @@ fun BudgetScreen(vm: BudgetViewModel) {
     val record = vm.record
     val monthItems = vm.monthItems
     val labelsById = data.labels.associateBy { it.id }
-    val nowMonth = YearMonth.now()
+    val nowMonth = data.currentPeriod()
     val isThisMonth = month == nowMonth
 
     var sheet by remember { mutableStateOf<MonthItem?>(null) }
     var adding by remember { mutableStateOf(false) }
     var showIncome by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var amountFor by remember { mutableStateOf<MonthItem?>(null) } // 실제 금액 입력
+    var showStats by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
+    var showStartDay by remember { mutableStateOf(false) }
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
+
+    // 저장한 뒤 잠깐 떠 있는 "되돌리기". 그 뒤에 데이터가 또 바뀌면 바로 닫는다
+    var undoTarget by remember { mutableStateOf<AppData?>(null) }
+    LaunchedEffect(data) {
+        if (undoTarget != null && undoTarget != data) {
+            undoTarget = null
+            snackbar.currentSnackbarData?.dismiss()
+        }
+    }
+    fun undoable(msg: String, change: () -> Unit) {
+        val before = vm.data
+        val beforeMonth = vm.month
+        change()
+        val after = vm.data
+        if (after == before) return
+        undoTarget = after
+        snackbar.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = withTimeoutOrNull(UNDO_MILLIS) {
+                snackbar.showSnackbar(msg, "되돌리기", duration = SnackbarDuration.Indefinite)
+            }
+            if (result == SnackbarResult.ActionPerformed) vm.undo(after, before, beforeMonth)
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -141,6 +190,29 @@ fun BudgetScreen(vm: BudgetViewModel) {
             )
         }
     }
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            vm.setBackupFolder(uri).fold(
+                onSuccess = { toast("자동 백업을 켰어요") },
+                onFailure = { toast("이 폴더는 쓸 수 없어요. 다른 폴더를 골라주세요") },
+            )
+        }
+    }
+
+    // 위젯에서 "금액 입력" 항목을 눌러 들어온 경우
+    LaunchedEffect(vm.pendingCompleteId, monthItems) {
+        val id = vm.pendingCompleteId ?: return@LaunchedEffect
+        monthItems.firstOrNull { it.base.id == id }?.let { amountFor = it }
+        vm.clearPendingComplete()
+    }
+
+    fun onToggle(m: MonthItem) {
+        val isDone = m.base.id in record.done
+        if (!isDone && m.item.asksAmount) amountFor = m else vm.toggleDone(m.base.id)
+    }
+
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -152,14 +224,12 @@ fun BudgetScreen(vm: BudgetViewModel) {
         }
     }
 
-    // 해당 월의 실제 정산일 (말일 보정)
-    fun dayOf(item: Item) = item.day.coerceAtMost(month.lengthOfMonth)
-    val today = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
+    // 정산 기간 안의 실제 날짜 (예: 12월 정산의 25일 = 11/25)
+    fun dayOf(item: Item) = data.dateIn(month, item.day)
+    val today = Day.today()
     fun dueOf(m: MonthItem): Due {
         if (m.base.id in record.done) return Due.NONE
         return when {
-            month.key < nowMonth.key -> Due.OVERDUE
-            !isThisMonth -> Due.NONE
             dayOf(m.item) < today -> Due.OVERDUE
             dayOf(m.item) == today -> Due.TODAY
             else -> Due.NONE
@@ -194,11 +264,20 @@ fun BudgetScreen(vm: BudgetViewModel) {
                         IconButton(onClick = vm::prevMonth) {
                             Icon(Icons.Default.KeyboardArrowLeft, "이전 달")
                         }
-                        Text(
-                            if (month.year == nowMonth.year) "${month.month}월"
-                            else "${month.year}년 ${month.month}월",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                if (month.year == nowMonth.year) "${month.month}월"
+                                else "${month.year}년 ${month.month}월",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            val from = data.periodStart(month)
+                            val to = data.periodEnd(month)
+                            Text(
+                                "${from.month}/${from.day} ~ ${to.month}/${to.day}",
+                                style = MaterialTheme.typography.bodySmall.merge(Money),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         IconButton(onClick = vm::nextMonth) {
                             Icon(Icons.Default.KeyboardArrowRight, "다음 달")
                         }
@@ -210,6 +289,31 @@ fun BudgetScreen(vm: BudgetViewModel) {
                             Icon(Icons.Default.MoreVert, "메뉴")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("통계") },
+                                onClick = { menuOpen = false; showStats = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("정산 시작일") },
+                                trailingIcon = {
+                                    Text(
+                                        "${data.startDay}일",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = { menuOpen = false; showStartDay = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("자동 백업") },
+                                trailingIcon = {
+                                    if (vm.backupState.folderName != null) {
+                                        Text("켜짐", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                onClick = { menuOpen = false; showBackup = true },
+                            )
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("내보내기") },
                                 onClick = {
@@ -250,8 +354,7 @@ fun BudgetScreen(vm: BudgetViewModel) {
 
             val summary: @Composable () -> Unit = {
                 SummaryCard(
-                    record = record,
-                    items = active.map { it.item },
+                    s = vm.summary,
                     onEditIncome = { showIncome = true },
                 )
             }
@@ -270,7 +373,7 @@ fun BudgetScreen(vm: BudgetViewModel) {
                     dayOf = ::dayOf,
                     dueOf = ::dueOf,
                     labelsOf = { m -> m.item.labelIds.mapNotNull(labelsById::get) },
-                    onToggle = { vm.toggleDone(it.base.id) },
+                    onToggle = ::onToggle,
                     onOpen = { sheet = it },
                     onRestore = { vm.setSkipped(it.base.id, false) },
                     onAdd = { adding = true },
@@ -312,9 +415,10 @@ fun BudgetScreen(vm: BudgetViewModel) {
         ItemSheet(
             monthItem = null,
             month = month,
+            dateIn = { data.dateIn(month, it) },
             labels = data.labels,
             onDismiss = { adding = false },
-            onAdd = { vm.addItem(it); adding = false },
+            onAdd = { item, oneOff -> undoable("추가했어요") { vm.addItem(item, oneOff) }; adding = false },
             onSaveThisMonth = { _, _ -> },
             onSaveDefault = { _, _ -> },
             onReset = {},
@@ -329,23 +433,77 @@ fun BudgetScreen(vm: BudgetViewModel) {
         ItemSheet(
             monthItem = m,
             month = month,
+            dateIn = { data.dateIn(month, it) },
             labels = data.labels,
             onDismiss = { sheet = null },
-            onAdd = {},
-            onSaveThisMonth = { base, edited -> vm.saveItemThisMonth(base, edited); sheet = null },
-            onSaveDefault = { base, edited -> vm.saveItemDefault(base, edited); sheet = null },
-            onReset = { vm.resetItemThisMonth(m.base.id); sheet = null },
-            onSkip = { vm.setSkipped(m.base.id, true); sheet = null },
-            onDelete = { vm.deleteItemFromThisMonth(m.base.id); sheet = null },
+            onAdd = { _, _ -> },
+            onSaveThisMonth = { base, edited -> undoable("${month.month}월만 바꿨어요") { vm.saveItemThisMonth(base, edited) }; sheet = null },
+            onSaveDefault = { base, edited -> undoable("매달 적용했어요") { vm.saveItemDefault(base, edited) }; sheet = null },
+            onReset = { undoable("기본값으로 바꿨어요") { vm.resetItemThisMonth(m.base.id) }; sheet = null },
+            onSkip = { undoable("${month.month}월에서 뺐어요") { vm.setSkipped(m.base.id, true) }; sheet = null },
+            onDelete = { undoable("삭제했어요") { vm.deleteItemFromThisMonth(m.base.id) }; sheet = null },
             onSaveLabel = vm::saveLabel,
             onDeleteLabel = vm::deleteLabel,
         )
     }
 
     if (showIncome) {
-        MoneyDialog("${month.month}월 수입", record.income, { showIncome = false }) {
-            vm.setIncome(it); showIncome = false
+        MoneyDialog(
+            title = "${month.month}월 수입",
+            initial = vm.income,
+            onDismiss = { showIncome = false },
+            hint = if (vm.incomeInherited) "지난 달 수입을 그대로 쓰고 있어요. 다르면 바꿔주세요." else null,
+        ) {
+            undoable("수입을 바꿨어요") { vm.setIncome(it) }; showIncome = false
         }
+    }
+
+    amountFor?.let { m ->
+        if (m.item.parts.isNotEmpty()) BundleDialog(
+            item = m.item,
+            onDismiss = { amountFor = null },
+        ) { total, parts ->
+            undoable("완료했어요") { vm.completeWithAmount(m.base, total, parts) }; amountFor = null
+        } else MoneyDialog(
+            title = "${m.item.name} 실제 금액",
+            initial = m.item.amount,
+            onDismiss = { amountFor = null },
+            hint = "${month.month}월 금액만 바뀌고 완료로 표시돼요",
+            confirmText = "완료",
+            signed = true,
+        ) {
+            undoable("완료했어요") { vm.completeWithAmount(m.base, it) }; amountFor = null
+        }
+    }
+
+    if (showStartDay) {
+        DayPickerDialog(
+            selected = data.startDay,
+            onDismiss = { showStartDay = false },
+            title = "정산 시작일 (월급날)",
+            lastDay = MAX_START_DAY,
+        ) { undoable("정산 시작일을 바꿨어요") { vm.setStartDay(it) }; showStartDay = false }
+    }
+
+    if (showStats) {
+        StatsScreen(
+            month = month,
+            totals = vm.monthlyTotals(6),
+            labelTotals = vm.labelTotals,
+            restHistories = vm.restHistories(6),
+            hasMultiLabelItems = monthItems.any { it.item.labelIds.size > 1 },
+            onDismiss = { showStats = false },
+        )
+    }
+
+    if (showBackup) {
+        BackupDialog(
+            state = vm.backupState,
+            onPickFolder = { folderLauncher.launch(null) },
+            onBackupNow = { vm.backupNow(); toast("백업했어요") },
+            onDisable = { vm.disableBackup(); showBackup = false; toast("자동 백업을 껐어요") },
+            onDismiss = { showBackup = false },
+        )
     }
 
     pendingImport?.let { d ->
@@ -360,15 +518,16 @@ fun BudgetScreen(vm: BudgetViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.replaceAll(d)
+                    undoable("백업을 불러왔어요") { vm.replaceAll(d) }
                     pendingImport = null
-                    toast("백업을 불러왔어요")
                 }) { Text("불러오기", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("취소") } },
         )
     }
 }
+
+private const val UNDO_MILLIS = 6_000L
 
 // ───────────────────────── 목록 ─────────────────────────
 
@@ -383,7 +542,7 @@ private fun ItemList(
     done: List<MonthItem>,
     skipped: List<MonthItem>,
     month: YearMonth,
-    dayOf: (Item) -> Int,
+    dayOf: (Item) -> Day,
     dueOf: (MonthItem) -> Due,
     labelsOf: (MonthItem) -> List<Label>,
     onToggle: (MonthItem) -> Unit,
@@ -478,7 +637,7 @@ private fun SectionHeader(title: String, count: Int, sum: Long?, modifier: Modif
         Spacer(Modifier.weight(1f))
         if (sum != null) {
             Text(
-                won(sum),
+                cost(sum),
                 style = MaterialTheme.typography.labelLarge.merge(Money),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -521,17 +680,11 @@ private fun EmptyState(onAdd: () -> Unit) {
 
 @Composable
 private fun SummaryCard(
-    record: MonthRecord,
-    items: List<Item>,
+    s: MonthSummary,
     onEditIncome: () -> Unit,
 ) {
-    val income = record.income
-    val total = items.sumOf { it.amount }
-    val doneItems = items.filter { it.id in record.done }
-    val doneSum = doneItems.sumOf { it.amount }
-    val now = income - doneSum
-    val balance = income - total
-    val progress = if (items.isEmpty()) 0f else doneItems.size / items.size.toFloat()
+    val income = s.income
+    val progress = s.progress
 
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val container = if (dark) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary
@@ -543,7 +696,7 @@ private fun SummaryCard(
             Text("지금 남은 돈", style = MaterialTheme.typography.labelLarge, color = sub)
             Spacer(Modifier.height(2.dp))
             BasicText(
-                won(now),
+                won(s.now),
                 maxLines = 1,
                 autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 34.sp),
                 style = TextStyle(color = content, fontWeight = FontWeight.ExtraBold).merge(Money),
@@ -562,7 +715,7 @@ private fun SummaryCard(
             Spacer(Modifier.height(8.dp))
             Row {
                 Text(
-                    "정산 ${doneItems.size} / ${items.size}",
+                    "정산 ${s.doneCount} / ${s.count}",
                     style = MaterialTheme.typography.bodySmall, color = sub,
                 )
                 Spacer(Modifier.weight(1f))
@@ -588,18 +741,18 @@ private fun SummaryCard(
                         modifier = Modifier.weight(1f),
                     )
                     StatDivider(content)
-                    Stat("정산 완료", won(doneSum), content, modifier = Modifier.weight(1f))
+                    Stat("정산 완료", cost(s.doneSum), content, modifier = Modifier.weight(1f))
                     StatDivider(content)
-                    Stat("남은 정산", won(total - doneSum), content, modifier = Modifier.weight(1f))
+                    Stat("남은 정산", cost(s.remaining), content, modifier = Modifier.weight(1f))
                 }
             }
 
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("잔액", style = MaterialTheme.typography.titleMedium)
+                Text("정산 후 남는 돈", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    won(balance),
+                    won(s.balance),
                     style = MaterialTheme.typography.titleMedium.merge(Money),
                     fontWeight = FontWeight.Bold,
                 )
@@ -647,21 +800,23 @@ private fun StatDivider(color: Color) {
 
 // ───────────────────────── 항목 행 ─────────────────────────
 
+/** 항목 성격을 알려주는 진한 배지. 사용자 라벨(연한 바탕)과 구분된다. 완료한 항목에서는 흐리게 */
 @Composable
-private fun ThisMonthBadge() {
+private fun SolidBadge(text: String, color: Color, dimmed: Boolean) {
     Text(
-        "이번 달만",
+        text,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onTertiaryContainer,
+        color = MaterialTheme.colorScheme.onPrimary,
         modifier = Modifier
-            .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(6.dp))
+            .alpha(if (dimmed) 0.5f else 1f)
+            .background(color, RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
 @Composable
-private fun DateBlock(day: Int, due: Due, done: Boolean) {
+private fun DateBlock(day: Day, due: Due, done: Boolean) {
     val cs = MaterialTheme.colorScheme
     val (bg, fg) = when {
         done -> cs.surfaceContainerHighest to cs.onSurfaceVariant
@@ -674,8 +829,8 @@ private fun DateBlock(day: Int, due: Due, done: Boolean) {
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.size(46.dp).background(bg, RoundedCornerShape(14.dp)),
     ) {
-        Text("$day", color = fg, fontSize = 17.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
-        Text("일", color = fg.copy(alpha = 0.8f), fontSize = 10.sp, lineHeight = 11.sp)
+        Text("${day.month}월", color = fg.copy(alpha = 0.8f), fontSize = 10.sp, lineHeight = 11.sp)
+        Text("${day.day}", color = fg, fontSize = 17.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
     }
 }
 
@@ -706,7 +861,7 @@ private fun CheckButton(checked: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ItemRow(
     m: MonthItem,
-    day: Int,
+    day: Day,
     due: Due,
     done: Boolean,
     labels: List<Label>,
@@ -716,6 +871,7 @@ private fun ItemRow(
 ) {
     val cs = MaterialTheme.colorScheme
     val item = m.item
+    val dark = isSystemInDarkTheme()
     val textColor = if (done) cs.onSurfaceVariant else cs.onSurface
     Surface(
         onClick = onClick,
@@ -723,6 +879,7 @@ private fun ItemRow(
         shape = RoundedCornerShape(18.dp),
         color = if (done) cs.surfaceContainerLow else cs.surfaceContainerLowest,
     ) {
+        Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
@@ -736,9 +893,8 @@ private fun ItemRow(
                     color = textColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
                 )
-                val hasMeta = due != Due.NONE || m.overridden || labels.isNotEmpty()
+                val hasMeta = due != Due.NONE || item.amount < 0 || m.overridden || item.asksAmount || m.base.isOneOff || labels.isNotEmpty()
                 if (hasMeta) {
                     Spacer(Modifier.height(5.dp))
                     FlowRow(
@@ -751,20 +907,31 @@ private fun ItemRow(
                             Due.TODAY -> StatusText("오늘", cs.primary)
                             Due.NONE -> {}
                         }
-                        if (m.overridden) ThisMonthBadge()
+                        if (item.amount < 0) SolidBadge("입금", cs.primary, done)
+                        if (item.asksAmount) {
+                            SolidBadge("변동", if (dark) VioletD else Violet, done)
+                        }
+                        // 한 번만 있는 항목이거나 그 달만 다르게 고친 항목.
+                        // 변동 항목은 금액이 매달 다른 게 당연하니, 다른 값을 바꿨을 때만 표시
+                        val showThisMonth = if (m.item.asksAmount) m.overriddenBeyondAmount else m.overridden
+                        if (m.base.isOneOff || showThisMonth) {
+                            SolidBadge("이번 달만", if (dark) AmberD else Orange, done)
+                        }
                         labels.forEach { LabelBadge(it) }
                     }
                 }
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                won(item.amount),
+                cost(item.amount),
                 style = MaterialTheme.typography.titleMedium.merge(Money),
                 fontWeight = FontWeight.Bold,
-                color = textColor,
+                color = if (item.amount < 0 && !done) cs.primary else textColor,
                 maxLines = 1,
             )
             CheckButton(done, onToggle)
+        }
+        if (item.parts.isNotEmpty()) PartsFooter(item)
         }
     }
 }
@@ -795,14 +962,12 @@ private fun SkippedRow(m: MonthItem, onRestore: () -> Unit, modifier: Modifier =
             Text(
                 m.item.name,
                 Modifier.weight(1f),
-                textDecoration = TextDecoration.LineThrough,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                won(m.item.amount),
+                cost(m.item.amount),
                 style = MaterialTheme.typography.bodyMedium.merge(Money),
-                textDecoration = TextDecoration.LineThrough,
             )
             TextButton(onClick = onRestore) { Text("되돌리기") }
         }
@@ -817,9 +982,10 @@ private fun SkippedRow(m: MonthItem, onRestore: () -> Unit, modifier: Modifier =
 private fun ItemSheet(
     monthItem: MonthItem?,
     month: YearMonth,
+    dateIn: (Int) -> Day,
     labels: List<Label>,
     onDismiss: () -> Unit,
-    onAdd: (Item) -> Unit,
+    onAdd: (item: Item, oneOff: Boolean) -> Unit,
     onSaveThisMonth: (base: Item, edited: Item) -> Unit,
     onSaveDefault: (base: Item, edited: Item) -> Unit,
     onReset: () -> Unit,
@@ -832,9 +998,17 @@ private fun ItemSheet(
     val isNew = monthItem == null
     val initial = monthItem?.item ?: Item(0, "", 0, 25, emptyList())
     var name by remember { mutableStateOf(initial.name) }
-    var amount by remember { mutableStateOf(if (initial.amount == 0L) "" else initial.amount.toString()) }
+    // 하위 항목이 있으면 하위를 뺀 자기 금액(생활비)만 입력받고, 저장할 때 더해서 총액으로 만든다
+    var amount by remember { mutableStateOf(abs(initial.rest).let { if (it == 0L) "" else it.toString() }) }
+    var incoming by remember { mutableStateOf(initial.amount < 0) } // 페이백 등
     var day by remember { mutableStateOf(initial.day) }
     var labelIds by remember { mutableStateOf(initial.labelIds.toSet()) }
+    var askAmount by remember { mutableStateOf(initial.askAmount) }
+    var parts by remember { mutableStateOf(initial.parts.toInputs()) }
+    var restName by remember { mutableStateOf(initial.restName) }
+    val hasParts = !incoming && parts.any { !it.isBlank }
+    var oneOff by remember { mutableStateOf(false) } // 새 항목: 이번 달만
+    val isOneOff = monthItem?.base?.isOneOff == true
     var showDayPicker by remember { mutableStateOf(false) }
     var showNewLabel by remember { mutableStateOf(false) }
     var showLabelManager by remember { mutableStateOf(false) }
@@ -842,9 +1016,14 @@ private fun ItemSheet(
 
     fun edited() = initial.copy(
         name = name.trim(),
-        amount = amount.toLongOrNull() ?: 0,
+        amount = (amount.toLongOrNull() ?: 0).let { own ->
+            if (incoming) -own else if (hasParts) own + parts.sumOf { it.value } else own
+        },
         day = day,
         labelIds = labels.map { it.id }.filter { it in labelIds }, // 라벨 생성 순서 유지
+        askAmount = askAmount,
+        parts = if (hasParts) parts.filterNot { it.isBlank }.map { it.toPart() } else emptyList(),
+        restName = restName.trim().ifEmpty { DEFAULT_REST_NAME },
     )
 
     ModalBottomSheet(
@@ -863,7 +1042,11 @@ private fun ItemSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (isNew) "새 항목" else "${month.month}월 항목",
+                    when {
+                        isNew -> "새 항목"
+                        isOneOff -> "${month.month}월 항목 · 1회"
+                        else -> "${month.month}월 항목"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
@@ -890,12 +1073,27 @@ private fun ItemSheet(
                             color = cs.onTertiaryContainer,
                         )
                         Text(
-                            "기본값 ${won(b.amount)} · 매월 ${b.day}일",
+                            "기본값 ${cost(b.amount)} · 매월 ${b.day}일",
                             style = MaterialTheme.typography.bodySmall.merge(Money),
                             color = cs.onTertiaryContainer.copy(alpha = 0.8f),
                         )
                     }
                     TextButton(onClick = onReset) { Text("기본값으로", color = cs.onTertiaryContainer) }
+                }
+            }
+
+            if (isNew) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !oneOff,
+                        onClick = { oneOff = false },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) { Text("매달 반복") }
+                    SegmentedButton(
+                        selected = oneOff,
+                        onClick = { oneOff = true },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    ) { Text("${month.month}월만") }
                 }
             }
 
@@ -910,13 +1108,26 @@ private fun ItemSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            MoneyField(
-                value = amount,
-                onValueChange = { amount = it },
-                label = "금액",
-                modifier = Modifier.fillMaxWidth(),
-                textStyle = MaterialTheme.typography.titleMedium.merge(Money),
-            )
+            DirectionToggle(incoming) { incoming = it }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (hasParts) OutlinedTextField(
+                    value = restName,
+                    onValueChange = { restName = it.take(20) },
+                    label = { Text("이름") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    modifier = Modifier.weight(1f),
+                )
+                MoneyField(
+                    value = amount,
+                    onValueChange = { amount = it },
+                    label = "금액",
+                    modifier = Modifier.weight(1f),
+                    textStyle = MaterialTheme.typography.titleMedium.merge(Money),
+                )
+            }
 
             // 정산일
             Surface(
@@ -934,9 +1145,42 @@ private fun ItemSheet(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("정산일", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                        Text("매월 ${day}일", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (isOneOff || (isNew && oneOff)) dateIn(day).let { "${it.month}월 ${it.day}일" }
+                            else "매월 ${day}일",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                     Icon(Icons.Default.KeyboardArrowRight, null, tint = cs.onSurfaceVariant)
+                }
+            }
+
+            if (!incoming) {
+                PartsEditor(
+                    total = if (hasParts) edited().amount else null,
+                    parts = parts,
+                    onPartsChange = { parts = it },
+                )
+            }
+
+            // 체크할 때 금액 입력 (하위 항목이 있으면 항상 물어보므로 숨김)
+            if (!(isNew && oneOff) && !isOneOff && !hasParts) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { askAmount = !askAmount }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("체크할 때 금액 입력", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "전기세처럼 매달 금액이 다를 때",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = askAmount, onCheckedChange = { askAmount = it })
                 }
             }
 
@@ -973,15 +1217,24 @@ private fun ItemSheet(
                 }
             }
 
-            val canSave = name.isNotBlank()
+            val partsOk = !hasParts || parts.none { it.name.isBlank() && !it.isBlank }
+            val canSave = name.isNotBlank() && partsOk
             val btnShape = RoundedCornerShape(14.dp)
             if (isNew) {
                 Button(
                     enabled = canSave,
-                    onClick = { onAdd(edited()) },
+                    onClick = { onAdd(edited(), oneOff) },
                     shape = btnShape,
                     modifier = Modifier.fillMaxWidth().height(54.dp),
                 ) { Text("추가", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+            } else if (isOneOff) {
+                // 한 달짜리라 "매달/이번 달" 구분이 필요 없음
+                Button(
+                    enabled = canSave,
+                    onClick = { onSaveDefault(monthItem!!.base, edited()) },
+                    shape = btnShape,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                ) { Text("저장", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -1025,6 +1278,15 @@ private fun ItemSheet(
             title = { Text(monthItem.item.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isOneOff) {
+                        ChoiceRow(
+                            title = "삭제",
+                            desc = "${month.month}월에만 있던 항목이에요",
+                            color = cs.error,
+                            onClick = onDelete,
+                        )
+                        return@Column
+                    }
                     ChoiceRow(
                         title = "${month.month}월에서만 빼기",
                         desc = "다음 달부터는 다시 나와요",
